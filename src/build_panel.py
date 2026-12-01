@@ -351,6 +351,8 @@ function renderBase(){
 }
 function renderRank(){
   var p=pal();
+  var ml=document.getElementById('rank-metric');
+  if(ml){ml.textContent=state.rankSort==='narrow'?'近3月收窄幅度':'环比';}
   var rows=DATA.rank.slice().filter(function(r){return r.mom!==null;});
   rows.sort(function(a,b){return state.rankSort==='narrow'?(b.narrow||-99)-(a.narrow||-99):a.mom-b.mom;});
   var cats=rows.map(function(r){return r.city;});
@@ -533,7 +535,7 @@ footer a{color:var(--series-1);}
             "<div class=\"card\"><div class=\"card-head\"><h3>推算定基 <small>2015-01=100 · 环比链式派生口径，非官方定基</small></h3></div>"
             "<div id=\"chart-base\" class=\"chart\"></div></div>"
             "<h2>② 目标城市</h2><div class=\"city-grid\">" + city_cards_html(d) + "</div>"
-            "<h2>③ 70城筑底排行 <small style=\"font-weight:400;color:var(--text-secondary)\">" + str(d["rank_month"]) + " 二手房环比 · 蓝=下跌 红=上涨</small></h2>"
+            "<h2>③ 70城筑底排行 <small style=\"font-weight:400;color:var(--text-secondary)\">" + str(d["rank_month"]) + " 二手房 · <span id=\"rank-metric\">环比</span> · 蓝=负 红=正</small></h2>"
             "<div class=\"card\"><div id=\"chart-rank\" class=\"chart-tall\"></div>" + rank_table_html(d) + "</div>"
             "<h2>④ 信号面板</h2>" + timeline_html(d) +
             "<div class=\"card\"><div class=\"card-head\"><h3>市场广度 <small>70城二手房环比≥0 城市占比</small></h3></div>"

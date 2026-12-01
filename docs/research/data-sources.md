@@ -73,3 +73,5 @@
 - 中指新闻稿页 SSR 含 `landDataInfo.{newHouse,esfHouse}TopInfo`（全国精确汇总，4位小数）；city 细节表仅 9 城且 newHouseTableData 服务端 500，**不构成城市级深历史**，ADR-0001 维持。
 - 中指归档：market 栏目 `?pageNum=N`（10条/页，约209页），公开深度约 **2022-03** 起；last 栏目深分页同样止于 2022-05。2015-01–2022-02 全国汇总由搜索回补代理采集（data/search_backfill_*.csv，待验证合并）。
 - 70城全量回补完成：70/70 城成功，各约 250 个月（2006-01→2026-10），个别城市二手缺 2 个月（如宜昌）。
+- **中指旧归档失效**：2025-05 改版前的文章 ID（如 /news/2022-11-01/45557479.html）在 cih-index.com 返回房天下首页壳（无 SSR、无正文）；原始转载在 news.fang.com 等门户且 ID 不可推导。market 列表深分页在高频请求后亦出现无 SSR 响应（疑似限流）。→ 2015–2025 全国汇总改走搜索回补+验证合并。
+- 新版新闻稿页 SSR 的 `landDataInfo.topInfo` 含当月全国精确值；`chartData` 滚动窗口新房比二手少一个月（当月值在 topInfo），快照须两者合并。
