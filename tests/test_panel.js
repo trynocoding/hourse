@@ -26,7 +26,7 @@ function options(chart, fixtures, setup) {
 
 test("price chart leaves the missing natural month empty", () => {
     const data = {price: {cih_new: {"2016-11": 100, "2017-01": 103}, cih_esf: {}}};
-    const chart = options("chart-price", data, "renderPrice()");
+    const chart = options("chart-price", data, "state.range='all'; renderPrice()");
     assert.deepEqual(Array.from(chart.xAxis.data), ["2016-11", "2016-12", "2017-01"]);
     assert.deepEqual(Array.from(chart.series[0].data), [100, null, 103]);
     assert.equal(chart.series[0].connectNulls, false);
@@ -41,12 +41,16 @@ test("zero improvement sorts above a negative value and a missing value is omitt
     ]};
     const chart = options("chart-rank", data, "state.rankSort='narrow'; renderRank()");
     assert.deepEqual(Array.from(chart.yAxis.data), ["正", "零", "负"]);
+    assert.equal(chart.series[0].data[1], null);
+    assert.deepEqual(Array.from(chart.series[1].data[1].value), [0, "零"]);
+    assert.equal(chart.series[1].data[1].label.formatter, "0.0 个百分点");
 });
 
 test("Nanjing chart leaves an unpublished trade month empty", () => {
     const data = {nanjing: {
         markets: {new: {areas: {"2026-01": 200000, "2026-03": 300000}},
                   esf: {areas: {"2026-01": 500000, "2026-02": 600000, "2026-03": 800000}}},
+        size_labels: {up_to_90: "90㎡及以下", "90_to_144": "＞90 至 144㎡", over_144: "144㎡以上"},
         size: {mom: {up_to_90: {}, "90_to_144": {}, over_144: {}}},
     }};
     const chart = options("chart-nj-trades", data, "renderNanjing()");
