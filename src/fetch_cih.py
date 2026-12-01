@@ -33,6 +33,9 @@ def _norm_month(s):
     """'2026年11月' 或 '2026-11' -> '2026-11'"""
     if re.match(r"^\d{4}-\d{2}$", s or ""):
         return s
+    m = re.match(r"(\d{4})\.(\d{1,2})$", s or "")
+    if m:
+        return f"{m.group(1)}-{int(m.group(2)):02d}"
     m = re.match(r"(\d{4})年(\d{1,2})月", s or "")
     if not m:
         raise ValueError(f"无法解析月份: {s}")
@@ -73,8 +76,8 @@ def snapshot():
         nat = [_national_row(r, "cih_ssr", ts) for r in d.get("chartData") or []
                if str(r.get("city", "")).startswith("全国")]
         ti = d.get("topInfo") or {}
-        if ti.get("average") is not None:
-            nat.append(_national_row(ti, "cih_ssr", ts))
+        if ti.get("average") is not None and d.get("topInfoDate"):
+            nat.append(_national_row({**ti, "date": d["topInfoDate"]}, "cih_ssr", ts))
         cities = []
         for r in d.get("cityIndexInfo") or []:
             cities.append({
@@ -91,8 +94,38 @@ def snapshot():
     return report
 
 
-def news_national(url):
-    """单篇新闻稿 SSR → 全国 new/esf 行 + 校验用 summary。"""
+def _parse_text(text, expect):
+    """从新闻稿正文/摘要解析全国汇总（历史文章 SSR topInfo 为实时当月，不可用）。"""
+    rows = {}
+    pat = re.compile(
+        r"百城(二手|新建)住宅(?:均价|平均价格)\s*[为是]?\s*(\d+(?:\.\d+)?)\s*元/平方米"
+        r"[^。]{0,40}?环比(上涨|下跌|持平)\s*(\d+(?:\.\d+)?)?\s*%?"
+        r"[^。]{0,60}?同比(上涨|下跌|持平)\s*(\d+(?:\.\d+)?)?\s*%?")
+    for m in pat.finditer(text):
+        market = "esf" if m.group(1) == "二手" else "new"
+        if market in rows:
+            continue
+
+        def pct(direction, num):
+            if direction == "持平":
+                return 0.0
+            v = float(num) if num else None
+            return v if direction == "上涨" else (-v if v is not None else None)
+
+        rows[market] = {
+            "city": "全国", "month": expect, "avg_price": float(m.group(2)),
+            "mom_pct": pct(m.group(3), m.group(4)), "yoy_pct": pct(m.group(5), m.group(6)),
+            "prov": "cih_news", "fetched_at": now_iso(),
+        }
+    return rows
+
+
+def news_national(url, expect=None):
+    """单篇新闻稿 → 全国 new/esf 行 + 校验用 summary。
+
+    expect='YYYY-MM' 时：SSR topInfo 仅在其月份等于 expect 时采用（topInfo 是实时当月数据），
+    否则解析 newsSummary/newscontent 文本，并要求正文出现 expect 的中文月份。
+    """
     d = _ssr(url)["data"]
     ld = d.get("landDataInfo") or {}
     ts = now_iso()
@@ -100,8 +133,19 @@ def news_national(url):
     for market, key in (("new", "newHouseTopInfo"), ("esf", "esfHouseTopInfo")):
         ti = ld.get(key)
         if ti and ti.get("average") is not None:
-            rows[market] = _national_row(ti, "cih_news", ts)
-    summary = (d.get("newsDetail") or {}).get("newsSummary") or ""
+            row = _national_row(ti, "cih_news", ts)
+            if expect is None or row["month"] == expect:
+                rows[market] = row
+    detail = d.get("newsDetail") or {}
+    summary = detail.get("newsSummary") or ""
+    if expect is not None and len(rows) < 2:
+        y, mo = expect.split("-")
+        cn = f"{y}年{int(mo)}月"
+        content = re.sub(r"<[^>]+>", " ", detail.get("newscontent") or "")
+        text = summary + " " + content
+        if cn in text:
+            for market, row in _parse_text(text, expect).items():
+                rows.setdefault(market, row)
     return rows, summary
 
 
@@ -124,8 +168,9 @@ def archive_backfill(max_pages=209, sleep=0.3):
     found = {}
     for pub_date, data_id in candidates:
         url = f"https://www.cih-index.com/news/{pub_date}/{data_id}.html"
+        expect = prev_month(pub_date[:7])
         try:
-            rows, summary = news_national(url)
+            rows, summary = news_national(url, expect)
         except Exception as e:  # noqa: BLE001
             print(f"  {url} 失败: {e}")
             time.sleep(sleep)
@@ -133,11 +178,7 @@ def archive_backfill(max_pages=209, sleep=0.3):
         if "百城" not in summary or not rows:
             time.sleep(sleep)
             continue
-        expect = prev_month(pub_date[:7])
         for market, row in rows.items():
-            if row["month"] != expect:
-                print(f"  月份不符 {url}: {row['month']} != {expect}")
-                continue
             found.setdefault(row["month"], {})[market] = row
         time.sleep(sleep)
 
@@ -146,7 +187,10 @@ def archive_backfill(max_pages=209, sleep=0.3):
         for market, row in mk.items():
             ts_rows[market].append(row)
     for market in ("new", "esf"):
-        a, u, t = store.upsert("cih100", f"national_{market}", ts_rows[market])
+        # 只补缺口：已有月份保留更高精度的 SSR/快照值，不被新闻稿两位小数覆盖
+        have = {m for (_, m) in store.load("cih100", f"national_{market}")}
+        rows = [r for r in ts_rows[market] if r["month"] not in have]
+        a, u, t = store.upsert("cih100", f"national_{market}", rows)
         print(f"national_{market}: +{a} ~{u} 总{t}")
     return found
 

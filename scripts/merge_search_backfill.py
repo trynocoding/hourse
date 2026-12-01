@@ -19,8 +19,12 @@ RANGES = {
     "search_backfill_2015_2018.csv": ("2015-01", "2018-12"),
     "search_backfill_2019_2022.csv": ("2019-01", "2022-02"),
     "search_backfill_2022_2025.csv": ("2022-03", "2025-04"),
+    "search_backfill_2025_gap.csv": ("2025-05", "2025-11"),
 }
 TOL = 0.0015
+# 已知口径断点：2020-06 百城样本城市替换（官方注明同环比为可比口径）。
+# 均价水平在断点处跳变，故：环比链跳过断点当月；同比链跳过"去年同月早于断点"的月份。
+SAMPLE_BREAK = "2020-06"
 
 
 def fnum(v):
@@ -56,13 +60,13 @@ def main():
             problems = []
             pm = prev_month(m)
             prev = by_key.get((mk, pm))
-            if v["avg"] is not None and v["mom"] is not None and prev and prev["avg"]:
+            if v["avg"] is not None and v["mom"] is not None and prev and prev["avg"] and m != SAMPLE_BREAK:
                 expect = prev["avg"] * (1 + v["mom"] / 100)
                 if abs(v["avg"] - expect) / expect > TOL:
                     problems.append(f"环比链不一致 avg={v['avg']} expect≈{expect:.0f}")
             ym = "%04d-%s" % (int(m[:4]) - 1, m[5:])
             yprev = by_key.get((mk, ym))
-            if v["avg"] is not None and v["yoy"] is not None and yprev and yprev["avg"]:
+            if v["avg"] is not None and v["yoy"] is not None and yprev and yprev["avg"] and ym >= SAMPLE_BREAK:
                 expect = yprev["avg"] * (1 + v["yoy"] / 100)
                 if abs(v["avg"] - expect) / expect > TOL:
                     problems.append(f"同比链不一致 avg={v['avg']} expect≈{expect:.0f}")

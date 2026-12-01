@@ -52,7 +52,7 @@ def update_cih(meta):
                 continue
             url = "https://www.cih-index.com" + path
             try:
-                rows, summary = fetch_cih.news_national(url)
+                rows, summary = fetch_cih.news_national(url, prev_month(day[:7]))
             except Exception:  # noqa: BLE001
                 continue
             if "百城" in summary and rows:
