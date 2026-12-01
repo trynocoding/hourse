@@ -927,6 +927,7 @@ footer {color:var(--text-secondary);font-size:13px;margin-top:28px;border-top:1p
     html = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>南京住房市场月报 · 房价观察</title>
+  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAT0lEQVR4nGMQ1rVkQML/6YThdjKMOoCOlmLFow4Yng6YffskHI86YNQBNHMAPktGHTDqgOHjAHItGXXAqAOGjwPogUcdMOqAQdE1G9kOAABNhXa14O2m6gAAAABJRU5ErkJggg==">
   <meta name="description" content="南京住宅成交面积、二手住宅价格，以及苏州与全国重点城市的价格走势。">
   <style>{css}</style></head>
 <body>
