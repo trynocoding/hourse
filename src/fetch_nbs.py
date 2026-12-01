@@ -50,10 +50,15 @@ def parse(resp):
     return out
 
 
+def fetch_indices(city, end, start=START, *, indicator_ids=None):
+    payload = _payload(city, CITIES70[city], start, end)
+    if indicator_ids is not None:
+        payload["indicatorIds"] = list(indicator_ids)
+    return http(NBS_DATA, payload, timeout=90)
+
+
 def fetch_city(city, end, start=START):
-    code = CITIES70[city]
-    resp = http(NBS_DATA, _payload(city, code, start, end), timeout=90)
-    return parse(resp)
+    return parse(fetch_indices(city, end, start))
 
 
 def latest_month(end_hint=None):

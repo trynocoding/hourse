@@ -42,3 +42,14 @@ test("zero improvement sorts above a negative value and a missing value is omitt
     const chart = options("chart-rank", data, "state.rankSort='narrow'; renderRank()");
     assert.deepEqual(Array.from(chart.yAxis.data), ["正", "零", "负"]);
 });
+
+test("Nanjing chart leaves an unpublished trade month empty", () => {
+    const data = {nanjing: {
+        markets: {new: {areas: {"2026-01": 200000, "2026-03": 300000}},
+                  esf: {areas: {"2026-01": 500000, "2026-02": 600000, "2026-03": 800000}}},
+        size: {mom: {up_to_90: {}, "90_to_144": {}, over_144: {}}},
+    }};
+    const chart = options("chart-nj-trades", data, "renderNanjing()");
+    assert.deepEqual(Array.from(chart.xAxis.data), ["2026-01", "2026-02", "2026-03"]);
+    assert.deepEqual(Array.from(chart.series[0].data), [20, null, 30]);
+});

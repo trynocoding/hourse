@@ -9,7 +9,7 @@ from collections import defaultdict
 
 from .common import load_meta, save_meta, now_iso, month_code, month_range
 from .config import CITIES70
-from . import fetch_nbs, fetch_cih, fetch_eastmoney, signals, store
+from . import fetch_nbs, fetch_cih, fetch_eastmoney, fetch_nanjing, signals, store
 
 
 MARKETS = ("new", "esf")
@@ -195,6 +195,7 @@ def main():
             meta[key] = {"status": "error", "error": str(error),
                          "last_success_at": before.get(key, {}).get("last_success_at")}
 
+    fetch_nanjing.refresh(meta)
     tables = store.load_all()
     monthly_breadth = signals.breadth_by_month(tables["nbs70", "esf"])
     rows = signals.compute_all(tables=tables, monthly_breadth=monthly_breadth)
@@ -203,7 +204,8 @@ def main():
         meta["last_update"] = now_iso()
     build(tables=tables, sig_rows=rows, meta=meta, monthly_breadth=monthly_breadth)
     save_meta(meta)
-    report = {"nbs": meta["nbs70"], "cih": meta["cih100"], "signals_rows": len(rows)}
+    report = {"nbs": meta["nbs70"], "cih": meta["cih100"], "nanjing": meta["nanjing"],
+              "signals_rows": len(rows)}
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return report
 

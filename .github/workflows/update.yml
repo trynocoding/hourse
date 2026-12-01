@@ -36,8 +36,10 @@ jobs:
           source_error = False
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("## 数据源状态\n\n")
-              for key, label in (("nbs70", "国家统计局"), ("cih100", "中指研究院")):
-                  report = meta[key]
+              reports = [("国家统计局", meta["nbs70"]), ("中指研究院", meta["cih100"])]
+              for key, label in (("new", "南京新房成交"), ("esf", "南京二手住宅网签"), ("sizes", "南京二手面积分档价格")):
+                  reports.append((label, meta["nanjing"][key]))
+              for label, report in reports:
                   status = report["status"]
                   last_success = report.get("last_success_at") or "—"
                   summary.write(f"- {label}：{status}，最近成功入库 {last_success}\n")

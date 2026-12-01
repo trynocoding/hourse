@@ -196,6 +196,7 @@ class PipelineTests(CihFixtures, TemporaryData):
         panel = self.data / "panel" / "index.html"
         common.save_meta({"nbs70": {"latest": "2026-10", "last_success_at": "2026-11-16T09:00:00+08:00"}})
         with patch.object(fetch_nbs, "http", side_effect=RuntimeError("统计局暂不可达")), \
+             patch.object(update.fetch_nanjing, "refresh", side_effect=lambda meta: meta.setdefault("nanjing", {})), \
              patch.object(fetch_cih, "http", side_effect=self.ssr), \
              patch.object(fetch_cih.time, "sleep"), patch.object(build_panel, "OUT", panel), \
              patch.object(update, "now_iso", side_effect=["2026-12-01T10:00:00+08:00",

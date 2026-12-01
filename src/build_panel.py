@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .common import ROOT, load_meta, prev_month, write_if_changed
 from .config import PRIMARY, COMPARE, CITIES70
-from . import store, signals
+from . import nanjing, store, signals
 
 OUT = Path(ROOT) / "docs" / "ai" / "index.html"
 
@@ -131,6 +131,7 @@ def collect(*, tables=None, sig_rows=None, meta=None, monthly_breadth=None):
             "prov": sorted({r.get("prov", "") for r in rows}),
         }
     d["meta"] = load_meta() if meta is None else meta
+    d["nanjing"] = nanjing.collect(tables)
     return d
 
 
@@ -146,6 +147,103 @@ def fmt(v, suffix="%", nd=1):
     if v is None:
         return "—"
     return f"{v:+.{nd}f}{suffix}" if suffix in ("%", " pp") else f"{v:,.0f}{suffix}"
+
+
+def market_overview_html(d):
+    local = d["nanjing"]
+    status = d["meta"].get("nanjing", {})
+    cards = []
+    for market, label in nanjing.MARKET_LABELS.items():
+        info = local["markets"][market]
+        row = info["latest"]
+        source = escape(nanjing.TRADE_SOURCES[market])
+        if not row:
+            cards.append(f'<article class="card"><h2>{label}成交</h2><p>暂无成交数据</p>'
+                         f'<p class="note">{source}</p></article>')
+            continue
+        state = row["state"] or "待同月量价数据"
+        if not row["state"] and row["month"] == info["price_month"]:
+            state = "缺少上月成交面积"
+        freshness = status.get(market, {}).get("status")
+        health = " · 更新异常，显示最近一期" if freshness in {"error", "partial"} else ""
+        units = "—" if row["units"] is None else f"{row['units']:,} 套"
+        if row.get("units_rounded") == "1" and row["units"] is not None:
+            units = "约 " + units
+        trailing = "—" if row["trailing"] is None else f"{row['trailing'] / 10000:,.2f} 万㎡"
+        year_ago = "—" if row["year_ago_area"] is None else f"{row['year_ago_area'] / 10000:,.2f} 万㎡"
+        url = escape(row["source_url"], quote=True)
+        published = f" · {escape(row['published_date'])} 发布" if row.get("published_date") else ""
+        cards.append(f"""
+<article class="card market-card">
+  <div class="card-head"><h2>{label}成交</h2><span class="market-state">{state}</span></div>
+  <div class="market-period">成交 {row['month']} · 价格 {info['price_month'] or '—'}{health}</div>
+  <div class="market-total">{row['area_m2'] / 10000:,.2f} <small>万㎡</small><span>{units}</span></div>
+  <dl class="market-metrics">
+    <div><dt>面积环比</dt><dd>{fmt(row['volume_mom'])}</dd></div>
+    <div><dt>面积同比</dt><dd>{fmt(row['volume_yoy'])}</dd></div>
+    <div><dt>价格环比</dt><dd>{fmt(row['price_mom'])}</dd></div>
+    <div><dt>近3月面积</dt><dd>{trailing}</dd></div>
+    <div><dt>近3月面积同比</dt><dd>{fmt(row['trailing_yoy'])}</dd></div>
+    <div><dt>去年同月面积</dt><dd>{year_ago}</dd></div>
+  </dl>
+  <a class="note market-source" href="{url}">{source}</a><small class="note">{published}</small>
+</article>""")
+
+    size_month = local["size_month"]
+    size_note = " · 更新异常，显示已有数据" if status.get("sizes", {}).get("status") in {"error", "partial"} else ""
+    rows = "".join(
+        f'<tr><th scope="row">{label}</th>'
+        f'<td>{fmt(local["size"]["mom"][band].get(size_month))}</td>'
+        f'<td>{fmt(local["size"]["yoy"][band].get(size_month))}</td></tr>'
+        for band, label in nanjing.SIZE_BANDS.items()
+    )
+    return f"""
+<section aria-label="南京市场摘要">
+  <div class="market-grid">{''.join(cards)}</div>
+  <article class="card market-card">
+    <div class="card-head"><h2>二手住宅分面积段价格</h2>
+      <span class="market-period">{size_month or '暂无数据'} · 统计局 70 城指数 · 市辖区{size_note}</span>
+    </div>
+    <table class="market-table"><thead><tr><th scope="col">建筑面积</th><th scope="col">价格环比</th><th scope="col">价格同比</th></tr></thead>
+    <tbody>{rows}</tbody></table>
+  </article>
+  <p class="note market-footnote">量价状态使用同月成交面积环比和统计局价格指数环比。面积同比与近3月同比按同口径完整月份计算，缺数以「—」显示。</p>
+</section>"""
+
+
+def market_trends_html(d):
+    markets = d["nanjing"]["markets"]
+    trade_chart = ('<div id="chart-nj-trades" class="chart" role="img" aria-label="南京月度住宅成交面积趋势"></div>'
+                   if any(market["areas"] for market in markets.values()) else '<p class="note">暂无成交历史</p>')
+    size_chart = ('<div id="chart-nj-sizes" class="chart" role="img" aria-label="南京分面积段二手住宅价格环比趋势"></div>'
+                  if d["nanjing"]["size_month"] else '<p class="note">暂无分档价格历史</p>')
+    detail = []
+    for row in d["nanjing"]["trade_rows"]:
+        market, month = row["market"], row["month"]
+        units = f"{int(row['units']):,}" if row.get("units") else "—"
+        if row.get("units_rounded") == "1" and row.get("units"):
+            units = "约 " + units
+        source = escape(row["source_url"], quote=True)
+        detail.append(f"<tr><td>{month}</td><td>{nanjing.MARKET_LABELS[market]}</td>"
+                      f"<td>{int(row['area_m2']) / 10000:.2f}</td><td>{units}</td>"
+                      f'<td><a href="{source}">来源</a></td></tr>')
+    return f"""
+<section aria-label="南京市场走势">
+  <h2>南京成交与价格走势</h2>
+  <div class="market-grid">
+    <article class="card">
+      <h3>新房与二手住宅成交面积 <small>万㎡</small></h3>{trade_chart}
+      <p class="note">南京官方 2026 年 1–2 月月报合并发布，二手住宅月度序列在这两个月留空。</p>
+      <details class="tbl"><summary>查看月度成交数据与来源</summary>
+        <table><thead><tr><th>月份</th><th>市场</th><th>面积（万㎡）</th><th>套数</th><th>出处</th></tr></thead>
+        <tbody>{''.join(detail)}</tbody></table></details>
+    </article>
+    <article class="card">
+      <h3>二手住宅分面积段价格 <small>环比 · 最近三年</small></h3>{size_chart}
+      <p class="note"><a href="https://www.stats.gov.cn/sj/zxfb/">国家统计局 70 城二手住宅销售价格分类指数</a></p>
+    </article>
+  </div>
+</section>"""
 
 
 def hero_html(d):
@@ -183,8 +281,8 @@ def city_cards_html(d):
         cih = c.get("cih") or {}
         cih_html = ""
         if cih.get("esf_avg") is not None:
-            cih_html = f"""<div class="tile"><div class="tile-v">{cih['esf_avg']:,.0f}</div><div class="tile-k">百城二手均价 元/㎡（{cih['month']}）</div></div>
-            <div class="tile"><div class="tile-v">{fmt(cih.get('esf_mom'), nd=2)}</div><div class="tile-k">百城二手环比</div></div>"""
+            cih_html = f"""<div class="tile"><div class="tile-v">{cih['esf_avg']:,.0f}</div><div class="tile-k">百城二手挂牌均价 元/㎡（{cih['month']}）</div></div>
+            <div class="tile"><div class="tile-v">{fmt(cih.get('esf_mom'), nd=2)}</div><div class="tile-k">百城二手挂牌环比</div></div>"""
         start_note = f"序列起点 {c['history_start']}" + ("（百城城市级自 2026-11 累积，无深历史）" if c["source"] == "cih100" else "")
         out.append(f"""
 <div class="card city-card">
@@ -258,7 +356,7 @@ def trend_table_html(d):
             e=fmt(d["trend"]["cih_esf"]["mom"].get(m)))
         for m in months)
     return f"""<details class="tbl"><summary>数据表 · 全国环比（2015起）</summary>
-<table><thead><tr><th>月份</th><th>70城新房均值</th><th>70城二手均值</th><th>百城新房</th><th>百城二手</th></tr></thead><tbody>{tr}</tbody></table></details>"""
+<table><thead><tr><th>月份</th><th>70城新房均值</th><th>70城二手均值</th><th>百城新房</th><th>百城二手挂牌</th></tr></thead><tbody>{tr}</tbody></table></details>"""
 
 
 def source_health_html(meta):
@@ -310,6 +408,7 @@ def freshness_html(d):
     <li>{cc_txt}（统计局 vs 东方财富，容差 0.05 个百分点）。</li>
     <li><strong>苏州不在 70城名单</strong>，走百城口径；百城城市级历史自 2026-11 起累积（ADR-0001，不可逆缺口）。</li>
     <li>官方定基指数 2023 年起为空（基期轮换过渡），面板长期位置一律使用<strong>推算定基</strong>：环比链式、2015-01=100，派生口径，存在微小累积漂移。</li>
+    <li>中指百城二手价格来自公开挂牌样本。南京成交面积和套数采用各自卡片注明的月度来源。</li>
     <li>70城全国趋势线为<strong>等权简单平均（派生）</strong>，非官方加权指数。</li>
     <li>百城全国新房序列 <strong>2016-12→2018-11 缺段</strong>（历史报道无法被公开检索定位，来源见 data/search_backfill_*.csv）；百城全国二手序列<strong>始于 2020-06</strong>（此前仅"十大城市主城区二手"样本）。缺段在图上显示为断点，不插值。</li>
     <li>2020-06 百城样本城市替换（官方注明同环比为可比口径）：均价水平在断点跳变，但环比为可比口径，故推算定基链式不受影响。</li>
@@ -360,6 +459,27 @@ function tip(p){return {trigger:'axis',confine:true,axisPointer:{type:'cross',la
   backgroundColor:tok('--surface-1'),borderColor:p.grid,textStyle:{color:p.ink,fontSize:12}};}
 function legend(p){return {show:true,top:4,textStyle:{color:p.ink2,fontSize:12},icon:'roundRect',itemWidth:14,itemHeight:4,itemGap:14};}
 
+function renderNanjing(){
+  if(!DATA.nanjing)return;
+  var p=pal(), local=DATA.nanjing;
+  var trades=local.markets, tms=calendarMonths(Object.assign({},trades.new.areas,trades.esf.areas));
+  mk('chart-nj-trades',{grid:baseGrid(p,24),legend:legend(p),tooltip:tip(p),xAxis:axisX(p,tms),
+    yAxis:axisY(p,'{value}'),series:[['new','新建商品住宅',p.s1],['esf','二手住宅',p.s2]].map(function(item){
+      return lineSeries(item[1],tms.map(function(m){
+        var value=trades[item[0]].areas[m];
+        return value===undefined?null:value/10000;
+      }),item[2],p,false);
+    })});
+  var data=local.size.mom, bands=[['up_to_90','90㎡及以下',p.s1],['90_to_144','90–144㎡',p.s2],['over_144','144㎡以上',p.s3]];
+  var sms=calendarMonths(Object.assign({},data.up_to_90,data['90_to_144'],data.over_144)).slice(-36);
+  mk('chart-nj-sizes',{grid:baseGrid(p,24),legend:legend(p),tooltip:tip(p),xAxis:axisX(p,sms),
+    yAxis:axisY(p,'{value}%'),series:bands.map(function(item){
+      return lineSeries(item[1],sms.map(function(m){
+        return data[item[0]][m]===undefined?null:data[item[0]][m];
+      }),item[2],p,false);
+    })});
+}
+
 function renderTrend(){
   var p=pal(), cal=state.caliber, suf=cal==='mom'?'%':'%';
   var defs=[['nbs_new_avg','70城新房均值',p.s1],['nbs_esf_avg','70城二手均值',p.s2],['cih_new','百城新房',p.s3],['cih_esf','百城二手',p.s4]];
@@ -383,7 +503,7 @@ function renderPrice(){
   var ms=calendarMonths(Object.assign({},dn,de));
   mk('chart-price',{grid:baseGrid(p),legend:legend(p),tooltip:tip(p),xAxis:axisX(p,ms),yAxis:axisY(p,'{value}'),
     series:[lineSeries('百城新房均价',ms.map(function(m){return dn[m]===undefined?null:dn[m];}),p.s3,p,true),
-            lineSeries('百城二手均价',ms.map(function(m){return de[m]===undefined?null:de[m];}),p.s4,p,true)]});
+            lineSeries('百城二手挂牌样本均价',ms.map(function(m){return de[m]===undefined?null:de[m];}),p.s4,p,true)]});
 }
 function renderBase(){
   var p=pal();
@@ -449,7 +569,7 @@ function renderSparks(){
         markLine:{silent:true,symbol:'none',lineStyle:{color:p.grid,width:1},label:{show:false},data:[{yAxis:0}]}}]});
   });
 }
-function renderAll(){renderTrend();renderPrice();renderBase();renderRank();renderBreadth();renderSparks();}
+function renderAll(){renderNanjing();renderTrend();renderPrice();renderBase();renderRank();renderBreadth();renderSparks();}
 function applyTheme(t){
   document.documentElement.setAttribute('data-theme',t);
   try{localStorage.setItem('hourse-theme',t);}catch(e){}
@@ -544,8 +664,21 @@ h3 small{color:var(--text-secondary);font-weight:400;font-size:12px;margin-left:
 .spark{width:100%;height:56px;}
 .spark-wrap{margin-top:10px;}
 .spark-title{color:var(--text-secondary);font-size:12px;margin-bottom:2px;}
-.city-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
-@media (max-width:760px){.city-grid{grid-template-columns:1fr;}.chart{height:300px;}.hero-tiles{width:100%;}}
+.city-grid,.market-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
+.market-grid>.card{min-width:0;}
+.market-card h2{margin:0;}
+.market-state{font-size:13px;font-weight:700;background:var(--page);border:1px solid var(--border);border-radius:6px;padding:2px 8px;}
+.market-period{font-size:12px;color:var(--text-secondary);}
+.market-total{font-size:31px;font-weight:700;line-height:1.25;margin:7px 0 10px;font-variant-numeric:tabular-nums;}
+.market-total small,.market-total span{font-size:13px;font-weight:400;color:var(--text-secondary);}
+.market-total span{margin-left:12px;}
+.market-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px;margin:0 0 10px;}
+.market-metrics dt{font-size:12px;color:var(--text-secondary);}
+.market-metrics dd{margin:0;font-weight:650;font-variant-numeric:tabular-nums;}
+.market-source,.note a,.tbl a{color:var(--series-1);text-underline-offset:2px;}
+.market-table td{font-variant-numeric:tabular-nums;}
+.market-footnote{margin-top:0;}
+@media (max-width:760px){.city-grid,.market-grid{grid-template-columns:1fr;}.chart{height:300px;}.hero-tiles{width:100%;}}
 .note{color:var(--text-secondary);font-size:12px;margin-top:10px;}
 .notes{color:var(--text-secondary);font-size:13px;padding-left:20px;margin:10px 0 0;}
 .notes li{margin-bottom:6px;}
@@ -574,33 +707,33 @@ footer a{color:var(--series-1);}
 
     html = ("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-            "<title>房价观察 · 南京/苏州择机信号</title>"
-            "<meta name=\"description\" content=\"70城与百城新房/二手房价格月度追踪，南京主目标、苏州对照，规则化择机信号。\">"
+            "<title>南京住房市场月报 · 房价观察</title>"
+            "<meta name=\"description\" content=\"南京新房和二手住宅成交量、分面积段价格趋势，以及长三角与全国对照。\">"
             "<style>" + css + "</style></head><body><div class=\"wrap\">"
-            "<header class=\"top\"><div><h1>房价观察</h1>"
-            "<div class=\"sub\">70城 · 百城 新房/二手房月度追踪 — 南京（主） / 苏州（对照） · 最近变更 " + escape(d["meta"].get("last_update") or "—") + "</div></div>"
+            "<header class=\"top\"><div><h1>南京住房市场月报</h1>"
+            "<div class=\"sub\">成交量、二手房分面积段价格 · 最近变更 " + escape(d["meta"].get("last_update") or "—") + "</div></div>"
             "<button id=\"theme-btn\" type=\"button\">◐ 主题</button></header>"
-            + hero_html(d) +
+            + market_overview_html(d) + market_trends_html(d) +
             "<div class=\"filters\">"
-            "<label>时间范围 <select id=\"range-sel\"><option value=\"all\">全部</option><option value=\"10\">近10年</option><option value=\"5\" selected>近5年</option><option value=\"3\">近3年</option></select></label>"
+            "<label>全国时间范围 <select id=\"range-sel\"><option value=\"all\">全部</option><option value=\"10\">近10年</option><option value=\"5\" selected>近5年</option><option value=\"3\">近3年</option></select></label>"
             "<label>全国趋势口径 <select id=\"caliber-sel\"><option value=\"mom\">环比</option><option value=\"yoy\">同比</option></select></label>"
             "<label>排行排序 <select id=\"rank-sel\"><option value=\"mom\">按环比</option><option value=\"narrow\">按近3月收窄幅度</option></select></label>"
             "</div>"
-            "<h2>① 全国总览</h2>"
+            "<h2>全国总览</h2>"
             "<div class=\"card\"><div class=\"card-head\"><h3>全国价格趋势 <small>70城均值为等权派生 · 百城为全国汇总</small></h3></div>"
             "<div id=\"chart-trend\" class=\"chart\"></div>" + trend_table_html(d) + "</div>"
-            "<div class=\"card\"><div class=\"card-head\"><h3>百城均价 <small>元/㎡ · 全国汇总</small></h3></div>"
+            "<div class=\"card\"><div class=\"card-head\"><h3>百城住宅均价 <small>元/㎡ · 二手为挂牌样本</small></h3></div>"
             "<div id=\"chart-price\" class=\"chart\"></div></div>"
             "<div class=\"card\"><div class=\"card-head\"><h3>推算定基 <small>2015-01=100 · 环比链式派生口径，非官方定基</small></h3></div>"
             "<div id=\"chart-base\" class=\"chart\"></div></div>"
-            "<h2>② 目标城市</h2><div class=\"city-grid\">" + city_cards_html(d) + "</div>"
-            "<h2>③ 70城筑底排行 <small style=\"font-weight:400;color:var(--text-secondary)\">" + str(d["rank_month"]) + " 二手房 · <span id=\"rank-metric\">环比</span> · <span id=\"rank-count\">样本 " + str(sum(row["mom"] is not None for row in d["rank"])) + "/" + str(d["expected_cities"]) + " 城</span> · 蓝=负 红=正</small></h2>"
+            "<h2>目标城市</h2><div class=\"city-grid\">" + city_cards_html(d) + "</div>"
+            "<h2>70城筑底排行 <small style=\"font-weight:400;color:var(--text-secondary)\">" + str(d["rank_month"]) + " 二手房 · <span id=\"rank-metric\">环比</span> · <span id=\"rank-count\">样本 " + str(sum(row["mom"] is not None for row in d["rank"])) + "/" + str(d["expected_cities"]) + " 城</span> · 蓝=负 红=正</small></h2>"
             "<div class=\"card\"><div id=\"chart-rank\" class=\"chart-tall\"></div>" + rank_table_html(d) + "</div>"
-            "<h2>④ 信号面板</h2>" + timeline_html(d) +
+            "<h2 id=\"signal-history\">历史信号</h2>" + hero_html(d) + timeline_html(d) +
             "<div class=\"card\"><div class=\"card-head\"><h3>市场广度 <small>70城二手房环比≥0 城市占比</small></h3></div>"
             "<div id=\"chart-breadth\" class=\"chart\"></div></div>"
-            "<h2>⑤ 数据 freshness 与口径</h2>" + freshness_html(d) +
-            "<footer>数据来源：国家统计局 · 中指研究院 · 东方财富（公开数据，交叉校验）。"
+            "<h2>数据时效与口径</h2>" + freshness_html(d) +
+            "<footer>数据来源：国家统计局 · 南京市房地产市场监测分析中心 · 中指研究院 · 东方财富。"
             "信号为规则判定而非价格预测，非投资建议。"
             " · <a href=\"https://github.com/trynocoding/hourse\">GitHub</a>"
             " · 术语与决策见仓库 GLOSSARY.md / docs/consensus.md / ADR-0001。</footer>"

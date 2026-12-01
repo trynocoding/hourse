@@ -8,6 +8,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
@@ -21,11 +22,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
 
 
-def http(url, payload=None, tries=4, timeout=60, raw=False):
-    """GET 或 POST(JSON)，指数退避重试。返回 json 或原始文本。"""
+def http(url, payload=None, tries=4, timeout=60, raw=False, *, form=None):
+    """GET、表单 POST 或 JSON POST，指数退避重试。返回 json 或原始文本。"""
     headers = dict(UA)
     data = None
-    if payload is not None:
+    if form is not None:
+        if payload is not None:
+            raise ValueError("payload 和 form 只能使用一个")
+        data = urlencode(form).encode("ascii")
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    elif payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
     last = None
