@@ -1,14 +1,10 @@
+
 name: update-and-deploy
 
 on:
   schedule:
-    - cron: "17 1 * * *" # 每日 09:17 北京时间（中指月初发布后、统计局中旬发布后均覆盖）
+    - cron: "17 1 * * *" # 每日 09:17 北京时间
   workflow_dispatch:
-
-permissions:
-  contents: write
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -17,6 +13,11 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      deploy: ${{ steps.publish.outputs.deploy }}
+      source_error: ${{ steps.health.outputs.source_error }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,6 +25,26 @@ jobs:
           python-version: "3.11"
       - name: Fetch latest data, rebuild signals and panel
         run: python3 -m src.update
+      - name: Report data source status
+        id: health
+        run: |
+          python3 - <<'PY'
+          import os
+          from src.common import load_meta
+
+          meta = load_meta()
+          source_error = False
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## 数据源状态\n\n")
+              for key, label in (("nbs70", "国家统计局"), ("cih100", "中指研究院")):
+                  report = meta[key]
+                  status = report["status"]
+                  last_success = report.get("last_success_at") or "—"
+                  summary.write(f"- {label}：{status}，最近成功入库 {last_success}\n")
+                  source_error |= status != "ok" or bool(report.get("cross_check_error") or report.get("news_errors"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"source_error={str(source_error).lower()}\n")
+          PY
       - name: Commit data and panel if changed
         run: |
           git config user.name "github-actions[bot]"
@@ -35,16 +56,44 @@ jobs:
             git commit -m "data: 自动更新 $(date -u +%Y-%m-%d)"
             git push
           fi
+      - name: Compare the generated panel with the published version
+        id: publish
+        env:
+          PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          published=$(mktemp)
+          if curl --fail --silent --show-error --location --max-time 20 \
+              --output "$published" "$PAGES_URL?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" &&
+              cmp -s "$published" docs/ai/index.html; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+          rm -f "$published"
       - uses: actions/upload-pages-artifact@v3
+        if: steps.publish.outputs.deploy == 'true'
         with:
           path: docs/ai
 
   deploy:
     needs: update
+    if: needs.update.outputs.deploy == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  source-health:
+    needs: [update, deploy]
+    if: always() && needs.update.outputs.source_error == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::采集链路有异常，详见更新任务摘要和面板的数据源状态。"
+          exit 1

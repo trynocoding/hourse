@@ -1,0 +1,44 @@
+
+const assert = require("node:assert/strict");
+const {execFileSync} = require("node:child_process");
+const {test} = require("node:test");
+const vm = require("node:vm");
+
+const source = execFileSync(process.env.PYTHON || "python3", [
+    "-c", "from src.build_panel import JS; print(JS)",
+], {encoding: "utf8", env: {...process.env, PYTHONIOENCODING: "utf-8"}});
+
+function options(chart, fixtures, setup) {
+    const charts = {};
+    const ctx = {
+        document: {addEventListener() {}, getElementById() { return null; }},
+        fixtures,
+        charts,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(source.replace("__DATA__", "fixtures"), ctx);
+    ctx.tok = () => "";
+    ctx.pal = () => ({});
+    ctx.mk = (id, option) => { charts[id] = option; };
+    vm.runInContext(setup, ctx);
+    return charts[chart];
+}
+
+test("price chart leaves the missing natural month empty", () => {
+    const data = {price: {cih_new: {"2016-11": 100, "2017-01": 103}, cih_esf: {}}};
+    const chart = options("chart-price", data, "renderPrice()");
+    assert.deepEqual(Array.from(chart.xAxis.data), ["2016-11", "2016-12", "2017-01"]);
+    assert.deepEqual(Array.from(chart.series[0].data), [100, null, 103]);
+    assert.equal(chart.series[0].connectNulls, false);
+});
+
+test("zero improvement sorts above a negative value and a missing value is omitted", () => {
+    const data = {rank: [
+        {city: "零", mom: 0, narrow: 0},
+        {city: "负", mom: 0, narrow: -0.2},
+        {city: "缺失", mom: 0, narrow: null},
+        {city: "正", mom: 0, narrow: 0.2},
+    ]};
+    const chart = options("chart-rank", data, "state.rankSort='narrow'; renderRank()");
+    assert.deepEqual(Array.from(chart.yAxis.data), ["正", "零", "负"]);
+});

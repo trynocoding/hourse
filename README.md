@@ -14,7 +14,7 @@
 
 ```bash
 python3 -m src.update                    # 月度幂等更新：探测新数据→抓取→信号→面板
-python3 -m src.fetch_nbs 202610MM        # 70城回补（至指定月份）
+python3 -m src.fetch_nbs 202610MM          # 70城回补（至指定月份）
 python3 -m src.fetch_cih snapshot        # 百城当月逐城快照 + 全国滚动12月
 python3 scripts/merge_search_backfill.py # 验证并合并搜索回补（2015–2025 全国汇总）
 python3 scripts/probe_sources.py         # 数据源可达性探测（本机/GHA 通用）
@@ -23,9 +23,15 @@ python3 scripts/visual_check.py          # 面板无头渲染检查（需 playwr
 
 ## 自动化
 
-- GitHub Actions `update-and-deploy`：每日 09:17（北京时间）幂等检查，有新数据才抓取入库，重建面板并部署 Pages；手动触发 `gh workflow run update.yml`。
+- GitHub Actions `update-and-deploy`：每日 09:17（北京时间）检查两源并补齐已发布月份的缺失城市和字段。面板内容与线上版本一致时跳过部署；手动触发 `gh workflow run update.yml`。
 - `probe-sources`：源可达性探测（2026-12-01 海外 runner 6/6 PASS）。
-- 数据正典为 `data/*.csv`（git 跟踪、逐月可 diff）；`data/meta.json` 记录抓取时间与交叉校验结果。
+- 数据正典为 `data/*.csv`（git 跟踪、逐月可 diff）；`data/meta.json` 记录来源状态、最近成功入库时间和交叉校验结果。它只在数据或状态变化时更新。
+
+## 离线回归测试
+
+运行 `python3 -m unittest discover -s tests -v` 和 `node --test tests/test_panel.js`（Python 3.11、Node.js 24），分别验证采集入库和图表逻辑。两组测试由 GitHub Actions 执行。
+
+国家统计局字段优先于东方财富。百城字段依次优先采用数据页快照、官方月报、历史搜索回补。同一来源可发布修订，缺值保留旧值。CSV 的 `prov` 通常为来源名，混合来源记录会带上 `|字段名=来源`。
 
 ## 已知口径边界
 

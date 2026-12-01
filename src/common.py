@@ -1,10 +1,14 @@
 """公共工具：HTTP（带重试）、月份换算、CSV 读写。stdlib only。"""
 import csv
+import io
 import json
 import os
+import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
 UA = {
@@ -40,6 +44,10 @@ def http(url, payload=None, tries=4, timeout=60, raw=False):
 
 def now_iso():
     return datetime.now(CST).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+
+def valid_month(value):
+    return isinstance(value, str) and re.fullmatch(r"(?!0000)\d{4}-(0[1-9]|1[0-2])", value) is not None
 
 
 def month_code(m):
@@ -82,13 +90,31 @@ def read_csv(path):
         return list(csv.DictReader(f))
 
 
+def write_if_changed(path, content):
+    target = Path(path)
+    if target.exists() and target.read_bytes() == content:
+        return False
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temporary:
+        try:
+            temporary.write(content)
+            temporary.close()
+            os.chmod(temporary.name, 0o644)
+            os.replace(temporary.name, target)
+        finally:
+            if os.path.exists(temporary.name):
+                os.unlink(temporary.name)
+    return True
+
+
 def write_csv(path, rows, fieldnames):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=fieldnames)
-        w.writeheader()
-        for r in rows:
-            w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in fieldnames})
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row.get(key) for key in fieldnames})
+    return write_if_changed(path, output.getvalue().encode("utf-8"))
 
 
 def load_meta():
@@ -100,6 +126,5 @@ def load_meta():
 
 
 def save_meta(meta):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(os.path.join(DATA_DIR, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=1)
+    content = json.dumps(meta, ensure_ascii=False, indent=1) + "\n"
+    return write_if_changed(os.path.join(DATA_DIR, "meta.json"), content.encode("utf-8"))

@@ -5,9 +5,10 @@
 - 环比/同比有效起点 2006-01（2005 为空）；官方定基 2011–2022 有值（跨基期轮换），2023 起为空。
 - 指数形式值换算：pct = value - 100。
 """
+import math
 import time
 
-from .common import http, month_code, month_str, now_iso
+from .common import http, month_code, month_str, now_iso, valid_month
 from .config import IND, IND_BY_ID, NBS_CID, NBS_DATA, NBS_ROOT, CITIES70
 from . import store
 
@@ -28,6 +29,8 @@ def parse(resp):
     out = {"new": {}, "esf": {}}
     for m in resp.get("data") or []:
         month = month_str(m["code"])
+        if not valid_month(month):
+            raise ValueError(f"统计局返回非法月份: {m['code']!r}")
         for v in m.get("values") or []:
             key = IND_BY_ID.get(v.get("_id"))
             if not key:
@@ -38,6 +41,8 @@ def parse(resp):
             if val in (None, ""):
                 continue
             f = float(val)
+            if not math.isfinite(f):
+                raise ValueError(f"统计局返回非法数值: {val!r}")
             if caliber == "fix":
                 slot["fixed_base_official"] = f
             else:
@@ -57,43 +62,52 @@ def latest_month(end_hint=None):
     from .common import CST
     now = datetime.now(CST)
     end = end_hint or f"{now.year}{now.month:02d}MM"
-    resp = http(NBS_DATA, _payload("北京", CITIES70["北京"], "202501MM", end), timeout=60)
-    months = [month_str(m["code"]) for m in resp.get("data") or []
-              if any(v.get("value") not in (None, "") for v in m.get("values") or [])]
-    return max(months) if months else None
+    start = f"{int(end[:4]) - 1:04d}01MM"
+    resp = http(NBS_DATA, _payload("北京", CITIES70["北京"], start, end), timeout=60)
+    return max((month for month, row in parse(resp)["esf"].items()
+                if month <= month_str(end) and row["mom_pct"] is not None), default=None)
 
 
 def backfill(end, sleep=0.5, cities=None, start=START):
     """回补 70城（start=end 时仅抓单月，用于月度更新）。返回 (ok_cities, failed_cities)。"""
     ok, failed = [], []
+    pending = {"new": [], "esf": []}
     ts = now_iso()
-    for i, city in enumerate(cities or list(CITIES70)):
+    cities = list(CITIES70) if cities is None else cities
+    first, last = month_str(start), month_str(end)
+    if not valid_month(first) or not valid_month(last) or first > last:
+        raise ValueError(f"非法回补区间: {start}–{end}")
+    for index, city in enumerate(cities, 1):
         try:
             data = fetch_city(city, end, start=start)
-            rows = {"new": [], "esf": []}
-            for market in ("new", "esf"):
-                for month, slot in data[market].items():
-                    if slot["mom_pct"] is None and slot["yoy_pct"] is None and slot["fixed_base_official"] is None:
-                        continue
-                    rows[market].append({"city": city, "month": month, **slot, "prov": "nbs_api", "fetched_at": ts})
-            if not rows["new"] and not rows["esf"]:
-                failed.append(city)
-                print(f"[{i+1}/70] {city}: 全空（代码错误或不在样本）")
-                continue
-            for market in ("new", "esf"):
-                store.upsert("nbs70", market, rows[market])
-            ok.append(city)
-            print(f"[{i+1}/70] {city}: new {len(rows['new'])} 月 / esf {len(rows['esf'])} 月")
-        except Exception as e:  # noqa: BLE001
+            counts = {}
+            for market, months in data.items():
+                rows = [
+                    {"city": city, "month": month, **values, "prov": "nbs_api", "fetched_at": ts}
+                    for month, values in months.items()
+                    if first <= month <= last and any(value is not None for value in values.values())
+                ]
+                pending[market].extend(rows)
+                counts[market] = len(rows)
+            (ok if any(counts.values()) else failed).append(city)
+            print(f"[{index}/{len(cities)}] {city}: 新房 {counts['new']} 月 / 二手 {counts['esf']} 月")
+        except (RuntimeError, TypeError, ValueError, KeyError) as error:
             failed.append(city)
-            print(f"[{i+1}/70] {city}: 失败 {e}")
-        time.sleep(sleep)
+            print(f"[{index}/{len(cities)}] {city}: {error}")
+        if index < len(cities):
+            time.sleep(sleep)
+    for market, rows in pending.items():
+        if rows:
+            store.upsert("nbs70", market, rows)
     return ok, failed
 
 
 if __name__ == "__main__":
     import sys
-    end = sys.argv[1] if len(sys.argv) > 1 else latest_month()
+    latest = sys.argv[1] if len(sys.argv) > 1 else latest_month()
+    if not latest:
+        raise SystemExit("无法探测统计局最新月份")
+    end = month_code(latest) if valid_month(latest) else latest
     print("回补至", end)
     ok, failed = backfill(end)
     print(f"完成: {len(ok)} 城成功, 失败/全空: {failed}")

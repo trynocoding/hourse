@@ -1,54 +1,53 @@
 {
  "nbs70": {
   "latest": "2026-10",
-  "stored_max": "2026-10",
-  "fetched_at": "2026-12-01T12:26:54+08:00"
+  "cross_check": {
+   "month": "2026-10",
+   "checked": 280,
+   "mismatches": []
+  },
+  "status": "ok",
+  "last_success_at": "2026-12-01T11:09:16+08:00",
+  "expected_cities": 70,
+  "complete_cities": 70,
+  "pending_official_cities": [],
+  "incomplete_months": {
+   "2006-01": 1,
+   "2006-02": 1,
+   "2006-03": 1,
+   "2006-11": 1,
+   "2007-02": 1,
+   "2008-02": 1,
+   "2008-11": 1
+  }
  },
- "cih_news_seen": [
-  "55278722",
-  "55278735",
-  "55278748",
-  "55278749",
-  "55278750",
-  "55278754"
- ],
  "cih100": {
-  "snapshot_error": "无法解析月份: 11",
-  "news_added": [
-   {
-    "id": "55278735",
-    "month": "2026-11"
-   }
-  ],
-  "fetched_at": "2026-12-01T12:27:01+08:00",
-  "snapshot": {
+  "status": "ok",
+  "last_success_at": "2026-12-01T14:07:21+08:00",
+  "markets": {
    "new": {
-    "national": [
-     0,
-     0,
-     119
-    ],
-    "city": [
-     0,
-     0,
-     100
-    ],
-    "month": "2026-11"
+    "latest": "2026-11",
+    "latest_national": "2026-11",
+    "latest_city": "2026-11",
+    "city_count": 100,
+    "expected_cities": 100,
+    "missing_national_fields": []
    },
    "esf": {
-    "national": [
-     0,
-     2,
-     78
-    ],
-    "city": [
-     0,
-     0,
-     100
-    ],
-    "month": "2026-11"
+    "latest": "2026-11",
+    "latest_national": "2026-11",
+    "latest_city": "2026-11",
+    "city_count": 100,
+    "expected_cities": 100,
+    "missing_national_fields": []
+   }
+  },
+  "news_reports": {
+   "2026-11": {
+    "new": "https://www.cih-index.com/news/2026-12-01/55278208.html",
+    "esf": "https://www.cih-index.com/news/2026-12-01/55278208.html"
    }
   }
  },
- "last_update": "2026-12-01T12:27:20+08:00"
+ "last_update": "2026-12-01T14:07:23+08:00"
 }

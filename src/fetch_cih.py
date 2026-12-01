@@ -11,13 +11,16 @@
 import json
 import re
 import time
+from datetime import date
 
-from .common import http, now_iso, prev_month
+from .common import http, now_iso, prev_month, valid_month
 from .config import CIH_SSR_NEW, CIH_SSR_ESF
 from . import store
 
 MARKET_LIST = "https://www.cih-index.com/industrydata/industrynews/market.html"
 SSR_URLS = {"new": CIH_SSR_NEW, "esf": CIH_SSR_ESF}
+EXPECTED_CITIES = 100
+REQUIRED = ("avg_price", "mom_pct", "yoy_pct")
 
 
 def _ssr(url):
@@ -29,17 +32,19 @@ def _ssr(url):
     return st
 
 
-def _norm_month(s):
-    """'2026年11月' 或 '2026-11' -> '2026-11'"""
-    if re.match(r"^\d{4}-\d{2}$", s or ""):
-        return s
-    m = re.match(r"(\d{4})\.(\d{1,2})$", s or "")
-    if m:
-        return f"{m.group(1)}-{int(m.group(2)):02d}"
-    m = re.match(r"(\d{4})年(\d{1,2})月", s or "")
-    if not m:
-        raise ValueError(f"无法解析月份: {s}")
-    return f"{m.group(1)}-{int(m.group(2)):02d}"
+def _norm_month(value, reference=None):
+    raw = str(value or "").strip()
+    match = re.fullmatch(r"(\d{4})(?:[.-]|年)(\d{1,2})月?", raw)
+    if match:
+        month = f"{match[1]}-{int(match[2]):02d}"
+        if valid_month(month):
+            return month
+    if reference and re.fullmatch(r"\d{1,2}月?", raw):
+        number = int(raw.removesuffix("月"))
+        if 1 <= number <= 12:
+            year, limit = map(int, reference.split("-"))
+            return f"{year - (number > limit):04d}-{number:02d}"
+    raise ValueError(f"无法解析月份: {value!r}")
 
 
 def _find_news(o):
@@ -58,40 +63,79 @@ def _find_news(o):
     return None
 
 
-def _national_row(ti, prov, ts):
+def _national_row(ti, prov, ts, reference=None):
     return {
-        "city": "全国", "month": _norm_month(ti.get("date")),
+        "city": "全国", "month": _norm_month(ti.get("date"), reference),
         "avg_price": ti.get("average"),
         "mom_pct": ti.get("averageHuanBi"), "yoy_pct": ti.get("averageTongBi"),
         "prov": prov, "fetched_at": ts,
     }
 
 
+def _market_snapshot(market, url, ts):
+    data = _ssr(url)["data"]
+    month = _norm_month(data["topInfoDate"])
+    national = [_national_row(row, "cih_ssr", ts, month) for row in data.get("chartData") or []
+                if str(row.get("city", "")).startswith("全国")]
+    national = [row for row in national if row["month"] <= month]
+    top = data.get("topInfo") or {}
+    if top.get("average") not in (None, ""):
+        national.append(_national_row({**top, "date": month}, "cih_ssr", ts))
+
+    cities = [{
+        "city": row["city"], "month": _norm_month(row.get("date"), month),
+        "avg_price": row.get("average"), "mom_pct": row.get("averageHuanBi"),
+        "yoy_pct": row.get("averageTongBi"), "prov": "cih_ssr", "fetched_at": ts,
+    } for row in data.get("cityIndexInfo") or []]
+    valid_cities = {
+        row["city"] for row in cities if row["month"] == month
+        and all(row[field] not in (None, "") for field in REQUIRED)
+    }
+    report = {"month": month, "city_count": len(valid_cities)}
+    report["national"] = store.upsert("cih100", f"national_{market}", national)
+    if len(cities) == len(valid_cities) == EXPECTED_CITIES:
+        report["city"] = store.upsert("cih100", f"city_{market}", cities)
+    else:
+        report["error"] = f"{month} 城市快照覆盖 {len(valid_cities)}/{EXPECTED_CITIES}，上游返回 {len(cities)} 行"
+    return report
+
+
 def snapshot():
-    """当月百城逐城 + 全国滚动12月（SSR 数据页）。"""
+    """独立验证和写入新房与二手房快照。"""
     ts = now_iso()
     report = {}
     for market, url in SSR_URLS.items():
-        d = _ssr(url)["data"]
-        nat = [_national_row(r, "cih_ssr", ts) for r in d.get("chartData") or []
-               if str(r.get("city", "")).startswith("全国")]
-        ti = d.get("topInfo") or {}
-        if ti.get("average") is not None and d.get("topInfoDate"):
-            nat.append(_national_row({**ti, "date": d["topInfoDate"]}, "cih_ssr", ts))
-        cities = []
-        for r in d.get("cityIndexInfo") or []:
-            cities.append({
-                "city": r["city"], "month": _norm_month(r.get("date")),
-                "avg_price": r.get("average"),
-                "mom_pct": r.get("averageHuanBi"), "yoy_pct": r.get("averageTongBi"),
-                "prov": "cih_ssr", "fetched_at": ts,
-            })
-        a1, u1, t1 = store.upsert("cih100", f"national_{market}", nat)
-        a2, u2, t2 = store.upsert("cih100", f"city_{market}", cities)
-        report[market] = {"national": (a1, u1, t1), "city": (a2, u2, t2),
-                          "month": cities[0]["month"] if cities else None}
-        time.sleep(0.4)
+        try:
+            report[market] = _market_snapshot(market, url, ts)
+        except (RuntimeError, KeyError, TypeError, ValueError) as error:
+            report[market] = {"error": str(error)}
     return report
+
+
+def recent_news():
+    """优先发现市场归档上的百城月报，归档异常时尝试首页。"""
+    try:
+        listed = _find_news(_ssr(MARKET_LIST + "?pageNum=1"))
+        links = []
+        for row in listed["result"]:
+            summary = (row.get("normalColumnData") or {}).get("summary") or ""
+            headline = row.get("combinedTitle") or ""
+            if "百城价格指数" not in headline and not re.search(
+                    r"百城(?:二手|新建)住宅(?:均价|平均价格)", summary):
+                continue
+            day = date.fromisoformat(row["newsDay"][:10])
+            links.append((f"https://www.cih-index.com/news/{day}/{row['dataId']}.html",
+                          prev_month(day.isoformat()[:7])))
+        return list(dict.fromkeys(links)), None
+    except (RuntimeError, KeyError, TypeError, ValueError) as error:
+        archive_error = str(error)
+
+    html = http("https://www.cih-index.com/", raw=True, timeout=60)
+    links = re.findall(r"""href=["'](/news/(\d{4}-\d{2}-\d{2})/\d+\.html)["']""", html)
+    return list(dict.fromkeys(
+        ("https://www.cih-index.com" + path, prev_month(day[:7]))
+        for path, day in links if 1 <= int(day[-2:]) <= 7 and valid_month(day[:7])
+    )), archive_error
 
 
 def _parse_text(text, expect):
@@ -99,8 +143,8 @@ def _parse_text(text, expect):
     rows = {}
     pat = re.compile(
         r"百城(二手|新建)住宅(?:均价|平均价格)\s*[为是]?\s*(\d+(?:\.\d+)?)\s*元/平方米"
-        r"[^。]{0,40}?环比(上涨|下跌|持平)\s*(\d+(?:\.\d+)?)?\s*%?"
-        r"[^。]{0,60}?同比(上涨|下跌|持平)\s*(\d+(?:\.\d+)?)?\s*%?")
+        r"[^。]{0,40}?环比(上涨|下跌|持平)\s*(\d+(?:\.\d+)?)?\s*[%％]?"
+        r"[^。]{0,60}?同比(上涨|下跌|持平)\s*(\d+(?:\.\d+)?)?\s*[%％]?")
     for m in pat.finditer(text):
         market = "esf" if m.group(1) == "二手" else "new"
         if market in rows:
@@ -121,31 +165,35 @@ def _parse_text(text, expect):
 
 
 def news_national(url, expect=None):
-    """单篇新闻稿 → 全国 new/esf 行 + 校验用 summary。
+    """从月报正文确认数据月份和市场，再采用匹配月份的精确 SSR 值。"""
+    if expect is None:
+        match = re.search(r"/news/(\d{4}-\d{2}-\d{2})/", url)
+        if not match:
+            raise ValueError(f"无法从链接确定发布日: {url}")
+        expect = prev_month(match[1][:7])
 
-    expect='YYYY-MM' 时：SSR topInfo 仅在其月份等于 expect 时采用（topInfo 是实时当月数据），
-    否则解析 newsSummary/newscontent 文本，并要求正文出现 expect 的中文月份。
-    """
-    d = _ssr(url)["data"]
-    ld = d.get("landDataInfo") or {}
-    ts = now_iso()
-    rows = {}
-    for market, key in (("new", "newHouseTopInfo"), ("esf", "esfHouseTopInfo")):
-        ti = ld.get(key)
-        if ti and ti.get("average") is not None:
-            row = _national_row(ti, "cih_news", ts)
-            if expect is None or row["month"] == expect:
-                rows[market] = row
-    detail = d.get("newsDetail") or {}
+    data = _ssr(url)["data"]
+    detail = data.get("newsDetail") or {}
     summary = detail.get("newsSummary") or ""
-    if expect is not None and len(rows) < 2:
-        y, mo = expect.split("-")
-        cn = f"{y}年{int(mo)}月"
-        content = re.sub(r"<[^>]+>", " ", detail.get("newscontent") or "")
-        text = summary + " " + content
-        if cn in text:
-            for market, row in _parse_text(text, expect).items():
-                rows.setdefault(market, row)
+    content = re.sub(r"<[^>]+>", " ", detail.get("newscontent") or "")
+    text = summary + " " + content
+    year, month = expect.split("-")
+    if not re.search(rf"{year}\s*年\s*0?{int(month)}\s*月", text):
+        return {}, summary
+
+    rows = _parse_text(text, expect)
+    land = data.get("landDataInfo") or {}
+    for market, key in (("new", "newHouseTopInfo"), ("esf", "esfHouseTopInfo")):
+        top = land.get(key) or {}
+        if market not in rows or top.get("average") in (None, ""):
+            continue
+        try:
+            explicit_date = land.get(f"{key}Date") or data.get(f"{key}Date")
+            row = _national_row({**top, "date": explicit_date or top.get("date")}, "cih_news", now_iso())
+        except ValueError:
+            continue
+        if row["month"] == expect:
+            rows[market].update({field: row[field] for field in REQUIRED if row[field] not in (None, "")})
     return rows, summary
 
 
@@ -170,12 +218,12 @@ def archive_backfill(max_pages=209, sleep=0.3):
         url = f"https://www.cih-index.com/news/{pub_date}/{data_id}.html"
         expect = prev_month(pub_date[:7])
         try:
-            rows, summary = news_national(url, expect)
+            rows, _ = news_national(url, expect)
         except Exception as e:  # noqa: BLE001
             print(f"  {url} 失败: {e}")
             time.sleep(sleep)
             continue
-        if "百城" not in summary or not rows:
+        if not rows:
             time.sleep(sleep)
             continue
         for market, row in rows.items():

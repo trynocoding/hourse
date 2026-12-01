@@ -5,14 +5,14 @@ ECharts 内联（assets/echarts.min.js），无外部依赖；输出 docs/ai/ind
 亮色低对比槽位以 endLabel + 数据表缓解；状态色固定并始终图标+文字。
 """
 import json
-import os
-import re
+from html import escape
+from pathlib import Path
 
-from .common import ROOT, DATA_DIR, now_iso, read_csv, prev_month
-from .config import PRIMARY, COMPARE, DERIVED_BASE_MONTH
+from .common import ROOT, load_meta, prev_month, write_if_changed
+from .config import PRIMARY, COMPARE, CITIES70
 from . import store, signals
 
-OUT = os.path.join(ROOT, "docs", "ai", "index.html")
+OUT = Path(ROOT) / "docs" / "ai" / "index.html"
 
 STATE_META = {
     "回暖确认": ("good", "✓", "出手窗口"),
@@ -26,53 +26,61 @@ def _f(v):
     return float(v) if v not in (None, "") else None
 
 
-def _avg_series(market, caliber):
+def _avg_series(rows, caliber):
     """70城简单平均（派生口径，等权）。"""
-    cur = store.load("nbs70", market)
     acc = {}
-    for (c, m), r in cur.items():
+    for (c, m), r in rows.items():
+        if c not in CITIES70:
+            continue
         v = _f(r.get(f"{caliber}_pct"))
         if v is not None:
             acc.setdefault(m, []).append(v)
     return {m: round(sum(vs) / len(vs), 3) for m, vs in sorted(acc.items())}
 
 
-def _cih_national(market, field):
-    cur = store.load("cih100", f"national_{market}")
-    return {m: _f(r.get(field)) for (c, m), r in sorted(cur.items()) if _f(r.get(field)) is not None}
+def _cih_national(rows, field):
+    return {month: _f(row[field]) for (city, month), row in rows.items()
+            if city == "全国" and row.get(field) not in (None, "")}
 
 
 def _latest(d):
     return max(d) if d else None
 
 
-def collect():
-    d = {"primary": PRIMARY, "compare": COMPARE}
-    d["trend"] = {
-        "nbs_new_avg": {"mom": _avg_series("new", "mom"), "yoy": _avg_series("new", "yoy")},
-        "nbs_esf_avg": {"mom": _avg_series("esf", "mom"), "yoy": _avg_series("esf", "yoy")},
-        "cih_new": {"mom": _cih_national("new", "mom_pct"), "yoy": _cih_national("new", "yoy_pct")},
-        "cih_esf": {"mom": _cih_national("esf", "mom_pct"), "yoy": _cih_national("esf", "yoy_pct")},
-    }
-    d["price"] = {"cih_new": _cih_national("new", "avg_price"), "cih_esf": _cih_national("esf", "avg_price")}
+def collect(*, tables=None, sig_rows=None, meta=None, monthly_breadth=None):
+    if tables is None:
+        tables = store.load_all()
+    if monthly_breadth is None:
+        monthly_breadth = signals.breadth_by_month(tables["nbs70", "esf"])
+    if sig_rows is None:
+        sig_rows = signals.compute_all(tables=tables, monthly_breadth=monthly_breadth)
 
-    sig_rows = signals.compute_all()
+    d = {"primary": PRIMARY, "compare": COMPARE, "expected_cities": len(CITIES70)}
+    new_cur, esf_cur = (tables["nbs70", market] for market in ("new", "esf"))
+    cih_nat_new, cih_nat_esf = (tables["cih100", f"national_{market}"] for market in ("new", "esf"))
+    d["trend"] = {
+        "nbs_new_avg": {"mom": _avg_series(new_cur, "mom"), "yoy": _avg_series(new_cur, "yoy")},
+        "nbs_esf_avg": {"mom": _avg_series(esf_cur, "mom"), "yoy": _avg_series(esf_cur, "yoy")},
+        "cih_new": {"mom": _cih_national(cih_nat_new, "mom_pct"), "yoy": _cih_national(cih_nat_new, "yoy_pct")},
+        "cih_esf": {"mom": _cih_national(cih_nat_esf, "mom_pct"), "yoy": _cih_national(cih_nat_esf, "yoy_pct")},
+    }
+    d["price"] = {"cih_new": _cih_national(cih_nat_new, "avg_price"),
+                  "cih_esf": _cih_national(cih_nat_esf, "avg_price")}
+    city_series = {city: signals.city_series(city, tables) for city in [PRIMARY] + COMPARE}
     d["base"] = {}
     for city in [PRIMARY] + COMPARE:
-        esf, esf_yoy, new, src = signals.city_series(city)
+        esf, _, new, src = city_series[city]
         d["base"][city + "_esf"] = signals.derived_fixed_base(esf)
         if src == "nbs70":
             d["base"][city + "_new"] = signals.derived_fixed_base(new)
     d["base"]["nbs_esf_avg"] = signals.derived_fixed_base(d["trend"]["nbs_esf_avg"]["mom"])
 
     d["rank"] = []
-    esf_cur = store.load("nbs70", "esf")
-    new_cur = store.load("nbs70", "new")
     months = sorted({m for (_, m) in esf_cur})
     lm = months[-1] if months else None
     if lm:
         m3 = prev_month(prev_month(prev_month(lm)))
-        for city in sorted({c for (c, _) in esf_cur}):
+        for city in sorted(CITIES70):
             r = esf_cur.get((city, lm))
             if not r:
                 continue
@@ -85,11 +93,8 @@ def collect():
             })
     d["rank_month"] = lm
 
-    d["breadth"] = {}
-    for m in months:
-        ratio, up, total = signals.breadth(m)
-        if ratio is not None:
-            d["breadth"][m] = {"ratio": ratio, "up": up, "total": total}
+    d["breadth"] = {month: {"ratio": ratio, "up": up, "total": total}
+                    for month, (ratio, up, total) in sorted(monthly_breadth.items())}
 
     d["timeline"] = {}
     d["triggers"] = {}
@@ -100,13 +105,13 @@ def collect():
 
     d["cities"] = {}
     for city in [PRIMARY] + COMPARE:
-        esf, esf_yoy, new, src = signals.city_series(city)
+        esf, _, _, src = city_series[city]
         cr = [r for r in sig_rows if r["city"] == city]
         last = cr[-1] if cr else None
         spark_m = sorted(esf)[-24:]
-        cih_esf = store.series("cih100", "city_esf", city, "avg_price")
-        cih_esf_mom = store.series("cih100", "city_esf", city, "mom_pct")
-        cih_new = store.series("cih100", "city_new", city, "avg_price")
+        cih_esf = store.series("cih100", "city_esf", city, "avg_price", tables["cih100", "city_esf"])
+        cih_esf_mom = store.series("cih100", "city_esf", city, "mom_pct", tables["cih100", "city_esf"])
+        cih_new = store.series("cih100", "city_new", city, "avg_price", tables["cih100", "city_new"])
         lm_cih = _latest(cih_esf)
         d["cities"][city] = {
             "source": src, "last": last,
@@ -118,36 +123,38 @@ def collect():
 
     d["latest"] = {"nbs70": lm, "cih100": _latest(d["price"]["cih_esf"])}
     d["coverage"] = {}
-    for (src, mk) in store.SCHEMA:
-        rows = read_csv(store.path(src, mk))
+    for (src, mk), table in tables.items():
+        rows = table.values()
         ms = sorted({r["month"] for r in rows})
         d["coverage"][f"{src}_{mk}"] = {
             "rows": len(rows), "start": ms[0] if ms else None, "end": ms[-1] if ms else None,
             "prov": sorted({r.get("prov", "") for r in rows}),
         }
-    meta_p = os.path.join(DATA_DIR, "meta.json")
-    d["meta"] = json.loads(open(meta_p, encoding="utf-8").read()) if os.path.exists(meta_p) else {}
-    d["generated_at"] = now_iso()
+    d["meta"] = load_meta() if meta is None else meta
     return d
 
 
 # ---------- 服务端静态 HTML 部件 ----------
 
-def badge(state):
+def badge(state, show_window=True):
     tone, icon, win = STATE_META.get(state, STATE_META["数据不足"])
-    return f'<span class="badge st-{tone}"><span aria-hidden="true">{icon}</span> {state}<small>{win}</small></span>'
+    window = f"<small>{win}</small>" if show_window else ""
+    return f'<span class="badge st-{tone}"><span aria-hidden="true">{icon}</span> {state}{window}</span>'
 
 
 def fmt(v, suffix="%", nd=1):
     if v is None:
         return "—"
-    return f"{v:+.{nd}f}{suffix}" if suffix == "%" else f"{v:,.0f}{suffix}"
+    return f"{v:+.{nd}f}{suffix}" if suffix in ("%", " pp") else f"{v:,.0f}{suffix}"
 
 
 def hero_html(d):
     nj = d["cities"].get(PRIMARY, {})
     last = nj.get("last") or {}
-    b = d["breadth"].get(d["latest"]["nbs70"] or "", {})
+    breadth_month = d["latest"]["nbs70"]
+    b = d["breadth"].get(breadth_month or "", {})
+    if breadth_month and (not last or last["month"] < breadth_month):
+        last = {"month": breadth_month, "state": "数据不足"}
     tone, icon, win = STATE_META.get(last.get("state", "数据不足"), STATE_META["数据不足"])
     return f"""
 <div class="hero">
@@ -159,7 +166,7 @@ def hero_html(d):
     <div class="tile"><div class="tile-v">{fmt(last.get('mom_pct'))}</div><div class="tile-k">二手房环比</div></div>
     <div class="tile"><div class="tile-v">{fmt(last.get('yoy_pct'))}</div><div class="tile-k">二手房同比</div></div>
     <div class="tile"><div class="tile-v">{last.get('derived_base') if last.get('derived_base') is not None else '—'}</div><div class="tile-k">推算定基（2015-01=100）</div></div>
-    <div class="tile"><div class="tile-v">{b.get('up', '—')}/{b.get('total', '—')}</div><div class="tile-k">70城二手环比≥0（市场广度）</div></div>
+    <div class="tile"><div class="tile-v">{b.get('up', '—')}/{b.get('total', '—')}</div><div class="tile-k">二手环比≥0 · 样本 {b.get('total', 0)}/{d['expected_cities']} 城</div></div>
   </div>
 </div>"""
 
@@ -181,7 +188,7 @@ def city_cards_html(d):
         start_note = f"序列起点 {c['history_start']}" + ("（百城城市级自 2026-11 累积，无深历史）" if c["source"] == "cih100" else "")
         out.append(f"""
 <div class="card city-card">
-  <div class="card-head"><h3>{city} <small>{role}</small></h3>{badge(last.get('state', '数据不足'))}</div>
+  <div class="card-head"><h3>{city} <small>{role}</small></h3>{badge(last.get('state', '数据不足'), show_window=city == PRIMARY)}</div>
   <div class="tiles">
     <div class="tile"><div class="tile-v">{fmt(last.get('mom_pct'))}</div><div class="tile-k">二手环比（{last.get('month', '—')}）</div></div>
     <div class="tile"><div class="tile-v">{fmt(last.get('yoy_pct'))}</div><div class="tile-k">二手同比</div></div>
@@ -217,9 +224,10 @@ def timeline_html(d):
         tr_rows = "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (t["month"], t["from"] or "—", t["to"]) for t in reversed(tr))
         legend = "".join('<span class="badge st-%s"><span aria-hidden="true">%s</span>%s</span>' % (tone, icon, s)
                          for s, (tone, icon, _) in STATE_META.items())
+        title = "信号状态时间线" if city == PRIMARY else "二手房趋势状态时间线"
         out.append(f"""
 <div class="card">
-  <div class="card-head"><h3>{city} · 信号状态时间线</h3></div>
+  <div class="card-head"><h3>{city} · {title}</h3></div>
   <div class="tl-legend">{legend}</div>
   <div class="timeline">{''.join(rows)}</div>
   <details class="tbl"><summary>状态变化记录（最近12次）</summary>
@@ -232,7 +240,7 @@ def timeline_html(d):
 def rank_table_html(d):
     rows = sorted(d["rank"], key=lambda r: (r["mom"] is None, r["mom"]))
     tr = "".join(
-        f"<tr{' class=hl' if r['city'] == PRIMARY else ''}><td>{r['city']}</td><td>{fmt(r['mom'])}</td><td>{fmt(r['yoy'])}</td><td>{fmt(r['narrow'])}</td><td>{fmt(r['new_mom'])}</td></tr>"
+        f"<tr{' class=hl' if r['city'] == PRIMARY else ''}><td>{r['city']}</td><td>{fmt(r['mom'])}</td><td>{fmt(r['yoy'])}</td><td>{fmt(r['narrow'], ' pp')}</td><td>{fmt(r['new_mom'])}</td></tr>"
         for r in rows)
     return f"""<details class="tbl"><summary>数据表 · {d['rank_month']} 70城二手房（按环比升序）</summary>
 <table><thead><tr><th>城市</th><th>环比</th><th>同比</th><th>近3月收窄幅度</th><th>新房环比</th></tr></thead><tbody>{tr}</tbody></table></details>"""
@@ -253,6 +261,33 @@ def trend_table_html(d):
 <table><thead><tr><th>月份</th><th>70城新房均值</th><th>70城二手均值</th><th>百城新房</th><th>百城二手</th></tr></thead><tbody>{tr}</tbody></table></details>"""
 
 
+def source_health_html(meta):
+    labels = {"ok": "正常", "partial": "部分缺失", "error": "失败"}
+    rows = []
+    for key, name in (("nbs70", "国家统计局"), ("cih100", "中指研究院")):
+        source = meta.get(key, {})
+        last_success = source.get("last_success_at") or "—"
+        errors = [source["error"]] if source.get("error") else []
+        if source.get("cross_check_error"):
+            errors.append("东财校验异常：" + source["cross_check_error"])
+        if source.get("incomplete_months"):
+            errors.append(f"待补齐月份 {len(source['incomplete_months'])} 个")
+        if source.get("pending_official_cities"):
+            errors.append(f"待统计局补齐 {len(source['pending_official_cities'])} 城")
+        for market, label in (("new", "新房"), ("esf", "二手房")):
+            coverage = source.get("markets", {}).get(market, {})
+            if coverage.get("error"):
+                errors.append(f"{label}：{coverage['error']}")
+            elif coverage.get("missing_national_fields"):
+                errors.append(f"{label}全国汇总缺 {len(coverage['missing_national_fields'])} 个字段")
+        if source.get("news_errors"):
+            errors.append("月报抓取异常：" + "；".join(source["news_errors"]))
+        state = labels.get(source.get("status"), "待更新")
+        details = f"<br>{escape('；'.join(errors))}" if errors else ""
+        rows.append(f"<li>{name}：{state} · 最近成功入库 {escape(last_success)}{details}</li>")
+    return f'<ul class="notes">{"".join(rows)}</ul>'
+
+
 def freshness_html(d):
     cov = d["coverage"]
     rows = []
@@ -262,12 +297,13 @@ def freshness_html(d):
         "cih100_national_new": "百城 新建住宅（全国）", "cih100_national_esf": "百城 二手住宅（全国）",
     }
     for k, v in cov.items():
-        rows.append(f"<tr><td>{label.get(k, k)}</td><td>{v['start'] or '—'}</td><td>{v['end'] or '—'}</td><td>{v['rows']}</td><td>{', '.join(v['prov'])}</td></tr>")
+        rows.append(f"<tr><td>{label.get(k, k)}</td><td>{v['start'] or '—'}</td><td>{v['end'] or '—'}</td><td>{v['rows']}</td><td>{escape(', '.join(v['prov']))}</td></tr>")
     cc = (d["meta"].get("nbs70") or {}).get("cross_check") or {}
-    cc_txt = f"最近交叉校验：{cc.get('checked', 0)} 个数值，不一致 {len(cc.get('mismatches', []))} 个" if cc else "交叉校验：待首次月度更新运行"
+    cc_txt = f"最近交叉校验（{cc.get('month') or '月份未记录'}）：{cc.get('checked', 0)} 个数值，不一致 {len(cc.get('mismatches', []))} 个" if cc else "交叉校验：待首次月度更新运行"
     return f"""
 <div class="card">
   <div class="card-head"><h3>数据 freshness 与口径说明</h3></div>
+  {source_health_html(d["meta"])}
   <table class="fresh"><thead><tr><th>序列</th><th>起点</th><th>最新</th><th>行数</th><th>来源路径</th></tr></thead><tbody>{''.join(rows)}</tbody></table>
   <ul class="notes">
     <li>两源发布节奏不同：统计局每月中旬发布上月数据（最新 {d['latest']['nbs70']}），中指每月初发布当月数据（最新 {d['latest']['cih100']}），相差约一个月属正常。</li>
@@ -301,6 +337,16 @@ function cutoff(){
 }
 function sliceD(d){var c=cutoff(),o={};for(var k in d){if(k>=c)o[k]=d[k];}return o;}
 function months(d){return Object.keys(d).sort();}
+function calendarMonths(d){
+  var keys=months(d);
+  if(!keys.length)return keys;
+  var first=keys[0].split('-').map(Number), last=keys[keys.length-1].split('-').map(Number);
+  var out=[];
+  for(var m=first[0]*12+first[1]-1;m<=last[0]*12+last[1]-1;m++){
+    out.push(Math.floor(m/12)+'-'+String(m%12+1).padStart(2,'0'));
+  }
+  return out;
+}
 function mk(id,opt){var el=document.getElementById(id);if(!el)return;
   if(charts[id]){charts[id].dispose();}
   var c=echarts.init(el);c.setOption(opt);charts[id]=c;}
@@ -308,7 +354,7 @@ function baseGrid(p,right){return {left:52,right:right||120,top:40,bottom:30};}
 function axisX(p,ms){return {type:'category',data:ms,axisLine:{lineStyle:{color:p.axis}},axisTick:{show:false},axisLabel:{color:p.ink2}};}
 function axisY(p,fmt){return {type:'value',axisLabel:{color:p.ink2,formatter:fmt},splitLine:{lineStyle:{color:p.grid,type:'solid'}},axisLine:{show:false},axisTick:{show:false}};}
 function lineSeries(name,data,color,p,endLabel){return {name:name,type:'line',data:data,showSymbol:false,symbol:'circle',symbolSize:8,
-  lineStyle:{width:2,color:color},itemStyle:{color:color},emphasis:{focus:'series'},
+  connectNulls:false,lineStyle:{width:2,color:color},itemStyle:{color:color},emphasis:{focus:'series'},
   endLabel:endLabel?{show:true,formatter:function(o){return o.seriesName+' '+(o.value==null?'—':o.value);},color:p.ink2,fontSize:11,distance:8}:{show:false}};}
 function tip(p){return {trigger:'axis',confine:true,axisPointer:{type:'cross',label:{backgroundColor:p.axis,color:tok('--surface-1')}},
   backgroundColor:tok('--surface-1'),borderColor:p.grid,textStyle:{color:p.ink,fontSize:12}};}
@@ -324,17 +370,17 @@ function renderTrend(){
     var end=(df[0]==='nbs_esf_avg'||df[0]==='cih_esf');
     return {df:df,d:d,end:end};
   });
-  var ms=Object.keys(allM).sort();
+  var ms=calendarMonths(allM);
   mk('chart-trend',{color:[p.s1,p.s2,p.s3,p.s4],grid:baseGrid(p),legend:legend(p),tooltip:tip(p),
     xAxis:axisX(p,ms),yAxis:axisY(p,'{value}'+suf),
     series:series.map(function(s){
       var sr=lineSeries(s.df[1],ms.map(function(m){return s.d[m]===undefined?null:s.d[m];}),s.df[2],p,s.end);
-      sr.connectNulls=false;return sr;})});
+      return sr;})});
 }
 function renderPrice(){
   var p=pal();
   var dn=sliceD(DATA.price.cih_new), de=sliceD(DATA.price.cih_esf);
-  var ms=months(Object.assign({},dn,de));
+  var ms=calendarMonths(Object.assign({},dn,de));
   mk('chart-price',{grid:baseGrid(p),legend:legend(p),tooltip:tip(p),xAxis:axisX(p,ms),yAxis:axisY(p,'{value}'),
     series:[lineSeries('百城新房均价',ms.map(function(m){return dn[m]===undefined?null:dn[m];}),p.s3,p,true),
             lineSeries('百城二手均价',ms.map(function(m){return de[m]===undefined?null:de[m];}),p.s4,p,true)]});
@@ -355,26 +401,36 @@ function renderRank(){
   var p=pal();
   var ml=document.getElementById('rank-metric');
   if(ml){ml.textContent=state.rankSort==='narrow'?'近3月收窄幅度':'环比';}
-  var rows=DATA.rank.slice().filter(function(r){return r.mom!==null;});
-  rows.sort(function(a,b){return state.rankSort==='narrow'?(b.narrow||-99)-(a.narrow||-99):a.mom-b.mom;});
+  var metric=state.rankSort==='narrow'?'narrow':'mom', unit=metric==='narrow'?' pp':'%';
+  var rows=DATA.rank.filter(function(r){return r[metric]!=null;});
+  rows.sort(function(a,b){return metric==='narrow'?b.narrow-a.narrow:a.mom-b.mom;});
+  var count=document.getElementById('rank-count');
+  if(count){count.textContent='样本 '+rows.length+'/'+DATA.expected_cities+' 城';}
   var cats=rows.map(function(r){return r.city;});
   mk('chart-rank',{grid:{left:64,right:70,top:10,bottom:26},
     tooltip:{trigger:'item',confine:true,backgroundColor:tok('--surface-1'),borderColor:p.grid,textStyle:{color:p.ink},
       formatter:function(o){var r=rows[o.dataIndex];return r.city+'<br/>二手环比 '+r.mom+'% · 同比 '+(r.yoy==null?'—':r.yoy+'%')+'<br/>近3月收窄 '+(r.narrow==null?'—':r.narrow+'pp')+' · 新房环比 '+(r.new_mom==null?'—':r.new_mom+'%');}},
-    xAxis:axisY(p,'{value}%'),
+    xAxis:axisY(p,'{value}'+unit),
     yAxis:{type:'category',data:cats,axisLine:{lineStyle:{color:p.axis}},axisTick:{show:false},axisLabel:{color:p.ink2,fontSize:11}},
     series:[{type:'bar',barWidth:12,data:rows.map(function(r){
-      var v=state.rankSort==='narrow'?r.narrow:r.mom;
+      var v=r[metric];
       var col=v>0?p.up:(v<0?p.down:p.mid);
       var it={value:v,itemStyle:{color:col,borderRadius:v>=0?[0,4,4,0]:[4,0,0,4]}};
-      if(r.city===DATA.primary){it.label={show:true,position:v>=0?'right':'left',formatter:DATA.primary+' '+v+'%',color:p.ink,fontSize:11};}
+      if(r.city===DATA.primary){it.label={show:true,position:v>=0?'right':'left',formatter:DATA.primary+' '+v+unit,color:p.ink,fontSize:11};}
       return it;})}]});
 }
 function renderBreadth(){
-  var p=pal();var d=sliceD(DATA.breadth);var ms=months(d);
-  mk('chart-breadth',{grid:baseGrid(p,90),tooltip:tip(p),xAxis:axisX(p,ms),
+  var p=pal();var d=sliceD(DATA.breadth);var ms=calendarMonths(d);
+  var tooltip=tip(p);
+  tooltip.formatter=function(params){
+    if(!params.length)return '';
+    var month=params[0].axisValue, row=d[month];
+    return row?month+'<br/>环比≥0：'+(row.ratio*100).toFixed(1)+'%（'+row.up+'/'+row.total+'）'
+      +'<br/>样本 '+row.total+'/'+DATA.expected_cities+' 城':month+' · 缺数据';
+  };
+  mk('chart-breadth',{grid:baseGrid(p,90),tooltip:tooltip,xAxis:axisX(p,ms),
     yAxis:axisY(p,'{value}%'),
-    series:[{name:'环比≥0城市占比',type:'line',data:ms.map(function(m){return +(d[m].ratio*100).toFixed(1);}),
+    series:[{name:'环比≥0城市占比',type:'line',data:ms.map(function(m){return d[m]?+(d[m].ratio*100).toFixed(1):null;}),
       showSymbol:false,symbolSize:8,lineStyle:{width:2,color:p.s1},itemStyle:{color:p.s1},
       endLabel:{show:true,formatter:function(o){return o.value+'%';},color:p.ink2,fontSize:11,distance:8},
       markLine:{silent:true,symbol:'none',lineStyle:{color:p.ink2,type:'dashed',width:1},
@@ -419,11 +475,12 @@ document.addEventListener('DOMContentLoaded',function(){
 """
 
 
-def build():
-    d = collect()
-    echarts = open(os.path.join(ROOT, "assets", "echarts.min.js"), encoding="utf-8").read()
-    data_json = json.dumps(d, ensure_ascii=False, separators=(",", ":"))
-    js = JS.replace("__DATA__", data_json)
+def build(**kwargs):
+    d = collect(**kwargs)
+    echarts = (Path(ROOT) / "assets" / "echarts.min.js").read_text(encoding="utf-8")
+    chart_data = {key: value for key, value in d.items() if key != "meta"}
+    data_json = json.dumps(chart_data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    js = JS.replace("__DATA__", data_json.replace("<", r"\u003c"))
 
     css = """
 :root{color-scheme:light;
@@ -521,7 +578,7 @@ footer a{color:var(--series-1);}
             "<meta name=\"description\" content=\"70城与百城新房/二手房价格月度追踪，南京主目标、苏州对照，规则化择机信号。\">"
             "<style>" + css + "</style></head><body><div class=\"wrap\">"
             "<header class=\"top\"><div><h1>房价观察</h1>"
-            "<div class=\"sub\">70城 · 百城 新房/二手房月度追踪 — 南京（主） / 苏州（对照） · 生成于 " + d["generated_at"] + "</div></div>"
+            "<div class=\"sub\">70城 · 百城 新房/二手房月度追踪 — 南京（主） / 苏州（对照） · 最近变更 " + escape(d["meta"].get("last_update") or "—") + "</div></div>"
             "<button id=\"theme-btn\" type=\"button\">◐ 主题</button></header>"
             + hero_html(d) +
             "<div class=\"filters\">"
@@ -537,7 +594,7 @@ footer a{color:var(--series-1);}
             "<div class=\"card\"><div class=\"card-head\"><h3>推算定基 <small>2015-01=100 · 环比链式派生口径，非官方定基</small></h3></div>"
             "<div id=\"chart-base\" class=\"chart\"></div></div>"
             "<h2>② 目标城市</h2><div class=\"city-grid\">" + city_cards_html(d) + "</div>"
-            "<h2>③ 70城筑底排行 <small style=\"font-weight:400;color:var(--text-secondary)\">" + str(d["rank_month"]) + " 二手房 · <span id=\"rank-metric\">环比</span> · 蓝=负 红=正</small></h2>"
+            "<h2>③ 70城筑底排行 <small style=\"font-weight:400;color:var(--text-secondary)\">" + str(d["rank_month"]) + " 二手房 · <span id=\"rank-metric\">环比</span> · <span id=\"rank-count\">样本 " + str(sum(row["mom"] is not None for row in d["rank"])) + "/" + str(d["expected_cities"]) + " 城</span> · 蓝=负 红=正</small></h2>"
             "<div class=\"card\"><div id=\"chart-rank\" class=\"chart-tall\"></div>" + rank_table_html(d) + "</div>"
             "<h2>④ 信号面板</h2>" + timeline_html(d) +
             "<div class=\"card\"><div class=\"card-head\"><h3>市场广度 <small>70城二手房环比≥0 城市占比</small></h3></div>"
@@ -549,18 +606,11 @@ footer a{color:var(--series-1);}
             " · 术语与决策见仓库 GLOSSARY.md / docs/consensus.md / ADR-0001。</footer>"
             "</div><script>" + echarts + "</script><script>" + js + "</script></body></html>")
 
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    # 幂等：除生成时间戳外内容无变化则不重写（避免每日空 commit）
-    if os.path.exists(OUT):
-        old = open(OUT, encoding="utf-8").read()
-        strip = lambda s: re.sub(r"生成于 \d{4}-\d{2}-\d{2}T[\d:]+\+08:00", "生成于 X", s)
-        if strip(old) == strip(html):
-            print("面板无实质变化，跳过写入")
-            return OUT
-    with open(OUT, "w", encoding="utf-8") as f:
-        f.write(html)
-    print(f"面板已生成: {OUT} ({len(html)/1e6:.2f} MB)")
-    return OUT
+    if write_if_changed(OUT, html.encode("utf-8")):
+        print(f"面板已生成: {OUT} ({len(html)/1e6:.2f} MB)")
+    else:
+        print("面板无实质变化，跳过写入")
+    return str(OUT)
 
 
 if __name__ == "__main__":
